@@ -3745,7 +3745,7 @@ CAMPANAS = {
     # La palabra suelta "duo" se reconoce en detectar_campana con límite de palabra.
     "duo24": {
         "claves": ["duo24", "duo 24", "dúo 24", "dúo24", "duo24.com.mx"],
-        "foto": None,
+        "foto": "https://www.duo24.com.mx/assets/IMG0926568001703800579.jpg",
         "caption": "🏙 DÚO 24 NEW LIVING — departamentos a estrenar en 2 torres de 24 niveles\n📍 Av. López Mateos Sur 4255, Loma Bonita, Zapopan (a 3 min de Plaza del Sol)\n💰 VENTA desde $4,043,993",
         "cuerpo": ("🛏 1 recámara · 49–53 m² · 1 baño · 1 cajón — desde $4,043,993\n"
                    "🛏 2 recámaras · 80–101 m² · 2 baños · 2 cajones — desde $4,876,848\n"
