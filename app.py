@@ -6647,6 +6647,58 @@ def webhook():
                 template_name="notificacion_lead")
         return jsonify(ok=True, ruta="acierta_verifica_datos")
 
+    # FAST-PATH LIBROS IKONO (FIL 2026): quien pregunta por los libros recibe de inmediato las
+    # ligas de compra en Amazon de los 4 libros, y Javier recibe aviso. Una vez al día por cliente;
+    # después, MAX sigue la plática normal.
+    _t_libros = (text or "").lower()
+    _pide_libros = (re.search(r"[uú]ltimo\s+jefe|ejecutivo\s+aumentado|integrador\s+de\s+(ia|inteligencia)|colecci[oó]n\s+ikono", _t_libros)
+                    or (re.search(r"\blibros?\b", _t_libros) and (re.search(r"ikono|javier|fil\b|pedido|comprar|precio", _t_libros)
+                                                                  or len(_palabras_verifica) <= 4)))
+    _m_lib = memoria_leer(phone) if _pide_libros else {}
+    if (_pide_libros and _m_lib.get("IKONO_LIBROS_ENVIADO", "") != hora_gdl()[:10]
+            and not _m_lib.get("IKONO_PREGUNTA_ACTUAL")):
+        print(f"[MAX-IKONO] Pide libros: {phone} — {text[:80]!r}", flush=True)
+        _msg_libros = (
+            "📚 ¡Gracias por tu interés en la *Colección IKONO* de Javier Mendoza Salinas! Aquí puedes comprarlos en Amazon:\n\n"
+            "*1. El último jefe* — Guía de Alta Dirección para la era de la Inteligencia Artificial\n"
+            "📕 Pasta blanda: https://www.amazon.com.mx/dp/B0HKXCFMRH\n"
+            "📱 Kindle: https://www.amazon.com.mx/dp/B0HKVMJHPG\n"
+            "📘 Pasta dura: https://www.amazon.com.mx/dp/B0HKY3ZYHW\n\n"
+            "*2. Diagnóstico Ejecutivo Aumentado*\n"
+            "📕 Pasta blanda: https://www.amazon.com.mx/dp/B0HLS5V7HX\n"
+            "📱 Kindle: https://www.amazon.com.mx/dp/B0HLPW4JBK\n"
+            "📘 Pasta dura: https://www.amazon.com.mx/dp/B0HLSJSSKC\n\n"
+            "*3. Coaching Ejecutivo Aumentado*\n"
+            "📕 Pasta blanda: https://www.amazon.com.mx/dp/B0HKYQNVYN\n"
+            "📱 Kindle: https://www.amazon.com.mx/dp/B0HKYJDDSP\n"
+            "📘 Pasta dura: https://www.amazon.com.mx/dp/B0HKYXHQW1\n\n"
+            "*4. Integrador de IA. El nuevo oficio*\n"
+            "📕 Pasta blanda: https://www.amazon.com.mx/dp/B0HLSG35BW\n"
+            "📱 Kindle: https://www.amazon.com.mx/dp/B0HLR91J7B\n"
+            "📘 Pasta dura: https://www.amazon.com.mx/dp/B0HLSR2NH2\n\n"
+            "🌐 Todo sobre el método IKONO: https://www.ikono.pro")
+        wati_send_text(phone, _msg_libros)
+        _seg_libros = ("¿Te interesa alguno en especial? Y si quieres platicar con Javier sobre IKONO para tu empresa "
+                       "(coaching, consultoría o conferencias), escríbeme *IKONO* y te agendo una llamada 🙌")
+        wati_send_text(phone, _seg_libros)
+        try:
+            memoria_guardar(phone, IKONO_LIBROS_ENVIADO=hora_gdl()[:10])
+            append_history(phone, "user", text)
+            append_history(phone, "assistant", "[Envié las ligas de Amazon de los 4 libros de la Colección IKONO] " + _seg_libros)
+        except Exception:
+            pass
+        try:
+            if JAVIER_PERSONAL:
+                _nom_l = memoria_leer(phone).get("NOMBRE", "") or (data.get("senderName") or "")
+                notificar_interno(JAVIER_PERSONAL,
+                    f"📚 LIBROS IKONO — alguien pidió los libros\n\nNombre: {_nom_l or 'sin nombre'}\nTeléfono: {phone}\n"
+                    f"Mensaje: {text[:300]}\n\nMAX ya le envió las ligas de Amazon de los 4 libros.",
+                    resumen_para_plantilla=f"LIBROS IKONO: {_nom_l} | Tel: {phone} | {text[:120]}",
+                    template_name="notificacion_lead")
+        except Exception as _e_lib:
+            print(f"[MAX-IKONO] No se pudo avisar a Javier de libros: {_e_lib}", flush=True)
+        return jsonify(ok=True, ruta="ikono_libros")
+
     # FAST-PATH IKONO ALTA DIRECCIÓN: mismo mecanismo que VERIFICA --
     # palabra clave sola (o casi sola) en el mensaje. Arranca un
     # cuestionario de 4 preguntas, una por turno, guardado en memoria.
