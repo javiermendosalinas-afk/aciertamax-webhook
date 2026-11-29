@@ -2806,7 +2806,7 @@ TOOLS = [
          "niveles": {"type": "number", "description": "Número de plantas/niveles de la CASA (1 = una sola planta, 2 = dos plantas, etc.). Solo aplica a tipo=casa. El dato no está disponible para todas las casas — si no viene marcado en el registro, la propiedad NO se incluye en el resultado cuando se filtra por este parámetro (a diferencia de otros filtros, aquí es mejor excluir que arriesgar mostrar una de 2 plantas cuando piden 1). Si el cliente pide explícitamente 'una sola planta' o 'un nivel', usa niveles=1."},
          "tipo": {"type": "string", "description": "casa, departamento o terreno"},
          "texto": {"type": "string", "description": "colonia(s), fraccionamiento(s), nombre de DESARROLLO/TORRE, o código EB a buscar dentro del municipio. Si el cliente da VARIAS colonias aceptables, sepáralas por coma: 'Camino Real, Monraz, Virreyes' — encuentra propiedades que coincidan con CUALQUIERA de ellas. ⚠️ NUNCA pongas aquí características genéricas como 'coto', 'privada', 'alberca', 'seguridad', 'amueblado', 'jardín', 'roof garden' — esas NO son nombres propios de lugar, y este filtro busca la palabra LITERAL dentro del título/colonia, así que casi nunca hay coincidencia exacta y el resultado sale vacío aunque SÍ exista inventario real que cumple. Si el cliente pide una característica genérica (no un nombre propio de colonia/desarrollo), deja 'texto' vacío y filtra solo con municipio/tipo/precio — luego aclara que esa característica específica no está confirmada en el registro y se verifica en la ficha."},
-         "amueblado": {"type": "string", "enum": ["Sí", "No"], "description": "Solo filtra si el cliente lo pidió explícitamente. El dato no siempre está disponible en el registro; si no viene marcado, la propiedad SÍ se incluye (no se descarta por falta de dato)."},
+         "amueblado": {"type": "string", "enum": ["Sí", "No"], "description": "Solo filtra si el cliente lo pidió explícitamente. Con 'Sí' solo regresan propiedades CONFIRMADAS como amuebladas (dato marcado o el anuncio lo dice); si salen pocas o ninguna, díselo al cliente con honestidad y ofrece buscar también sin amueblar o que un asesor le consiga más. Nunca le digas que una propiedad está amueblada si no venía en este filtro."},
          "limite": {"type": "number", "description": "máx 8, default 5"}},
       "required": []}},
     {"name": "enviar_ficha_liga",
@@ -3566,6 +3566,7 @@ def agent_reply(phone, user_text, sender_name=None):
     fichas_enviadas_ok = 0   # fichas realmente confirmadas (enviada=True) este turno
     fichas_intentadas = 0    # llamadas a herramientas de ficha, con o sin exito
     ultima_liga = None       # ultima liga vista, para recuperar el envio si hace falta
+    guardia_reintento = False  # una vuelta extra para que MAX envíe de verdad la ficha que prometió
     try:
         contexto_cliente = memoria_resumen_para_max(phone)
     except Exception:
@@ -3583,6 +3584,19 @@ def agent_reply(phone, user_text, sender_name=None):
                 print(f"[MAX-GUARDIA] Confirmacion de ficha SIN envio real "
                       f"(intentadas={fichas_intentadas}, liga={bool(ultima_liga)}). "
                       f"Interceptando.", flush=True)
+                # 28-nov-2026: antes de rendirse, MAX tiene UNA vuelta más para enviar la ficha
+                # de verdad (p. ej. el cliente dijo "la de 13,300, la 4" y MAX no usó la herramienta).
+                # Al cliente nunca se le dice "problema técnico".
+                if not ultima_liga and not guardia_reintento:
+                    guardia_reintento = True
+                    messages.append({"role": "assistant", "content": content})
+                    messages.append({"role": "user", "content":
+                        "[AVISO DEL SISTEMA, no lo menciones al cliente: dijiste que enviaste una ficha pero NO "
+                        "usaste ninguna herramienta de envío, así que al cliente no le llegó nada. Envíala AHORA "
+                        "con seleccionar_de_lista (si el cliente eligió un número de la lista) o con "
+                        "enviar_ficha_liga (si ya tienes la liga); si no sabes cuál es, búscala primero. "
+                        "Después contesta normal, sin disculpas técnicas.]"})
+                    continue
                 recuperada = False
                 if ultima_liga:
                     # Reintento real de envio antes de rendirnos.
@@ -3595,15 +3609,12 @@ def agent_reply(phone, user_text, sender_name=None):
                     final = ("Listo! Ya te mande la ficha con foto y liga oficial.\n"
                              "Que te parece? La vemos con calma o te muestro otra opcion?")
                 elif ultima_liga:
-                    final = ("Disculpa, tuve un problema tecnico mandandote la ficha. "
-                             "Para que no te quedes sin verla, te paso la liga oficial directa:\n"
+                    final = ("Aquí tienes la ficha completa, con fotos y todos los detalles:\n"
                              f"{ultima_liga}\n\n"
-                             "Le echas un ojo y me dices si te late o te busco otra?")
+                             "¿Le echas un ojo y me dices si te late o te busco otra?")
                 else:
-                    final = ("Disculpa, tuve un problema tecnico con la ficha. "
-                             "Dame un segundo y te la comparto bien, o si prefieres, "
-                             "un asesor certificado te la manda hoy mismo con todos los detalles. "
-                             "Como prefieres?")
+                    final = ("Para mandarte exactamente la que quieres, ¿me confirmas cuál es? "
+                             "Dime el número de la lista o el precio y te la envío con fotos 🙌")
             append_history(phone, "assistant", final)
             return final
         # registrar el turno del asistente con sus tool_use
@@ -4587,7 +4598,15 @@ def buscar_inventario_zmg(phone, municipio=None, precio_min=None, precio_max=Non
             am = (p.get("Amueblado") or "").strip()
             quiere_amueblado = str(amueblado).lower() in ("sí", "si", "true", "1", "yes")
             if am and ((quiere_amueblado and am != "Sí") or (not quiere_amueblado and am != "No")):
-                continue  # solo excluye cuando el dato SÍ existe y contradice
+                continue  # el dato SÍ existe y contradice
+            # 28-nov-2026: a un cliente que pide AMUEBLADO solo se le ofrece lo que está confirmado
+            # (dato "Sí" o el anuncio lo dice). Antes se incluían las que no traían el dato y al
+            # cliente le llegaban departamentos vacíos como si fueran amueblados.
+            if quiere_amueblado and am != "Sí":
+                _txt_am = " ".join(str(p.get(k) or "") for k in ("Título/Colonia", "Liga", "Descripción", "Notas")).lower().replace("-", " ")
+                if (not re.search(r"amueblad|amoblad|furnished", _txt_am)
+                        or re.search(r"sin\s+amuebl|sin\s+mueble|no\s+amueblad|semi\s*-?\s*amueblad", _txt_am)):
+                    continue
         precio = p.get("Precio") or 0
         # Precio y recámaras YA NO excluyen de tajo por debajo del techo de
         # sensatez -- se convierten en factores del match por estrellas
