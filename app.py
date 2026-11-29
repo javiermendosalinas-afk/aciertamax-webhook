@@ -11654,7 +11654,9 @@ def _enviar_liga_prefs_coaches():
         for tel10, nombre in _coaches_red().items():
             if tel10 in prefs and prefs[tel10].get("DIAS"):
                 continue
-            txt = (f"📋 PREFERENCIAS DE ATENCIÓN · Hola, {nombre.split()[0]} 👋 A partir de ahora tú decides qué clientes atiendes. "
+            txt = (("⏰ RECORDATORIO · Todavía no tenemos tu horario y tu zona, y ya están llegando clientes.\n"
+                    if "record" in cid.lower() else "") +
+                   f"📋 PREFERENCIAS DE ATENCIÓN · Hola, {nombre.split()[0]} 👋 A partir de ahora tú decides qué clientes atiendes. "
                    "En un minuto, indica tus días y horario, los montos de venta y renta que atiendes, y dibuja tu zona en el mapa:\n"
                    f"{_coach_liga_prefs(tel10)}\n\n"
                    "Te llegará UN solo mensaje por cliente, solo de los que cumplan lo que elijas. "
