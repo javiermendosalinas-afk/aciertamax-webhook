@@ -12113,15 +12113,22 @@ def _consultar_originador(phone_cliente, nombre_cliente, propiedades, vendedor, 
             base = _prop_de_inventario(clave, "") or {}
             desc = f"{clave}" + (f" ({(base.get('titulo') or '')[:60]})" if base.get("titulo") else "")
             coach = (vendedor or {}).get("nombre", "Javier Mendoza")
+            # 30-nov-2026 (Javier): para ser más ágiles, el originador le responde DIRECTO al coach que tomó al cliente.
+            _tel_c = _ultimos10((vendedor or {}).get("phone", "") or JAVIER_PHONE)
+            _tel_c_fmt = f"{_tel_c[:2]} {_tel_c[2:6]} {_tel_c[6:]}" if len(_tel_c) == 10 else _tel_c
+            _var4 = (_horario_coach_texto(vendedor) + f" Por favor envíale la disponibilidad y condiciones de venta directo a "
+                     f"{coach.split()[0]} a su WhatsApp {_tel_c_fmt}. ¡Gracias!")
             ok = wati_send_template_message("521" + tel, os.environ.get("PLANTILLA_ORIGINADOR", "consulta_disponibilidad"),
-                                            [saludo, coach, desc, _horario_coach_texto(vendedor)])
+                                            [saludo, coach, desc, _var4])
             _cons_hoja().append_row([hora_gdl(), folio or "", clave, f"{asesor} · {o.get('inmobiliaria', '')}".strip(" ·"), tel,
                                      nombre_cliente or "", _ultimos10(phone_cliente), coach, _ultimos10((vendedor or {}).get("phone", "")),
                                      "ENVIADA" if ok else "ERROR PLANTILLA", "", "", "", "", hora_gdl()])
             _CONS["t"] = 0
             if ok:
                 aviso = (f"📨 CONSULTA AL ORIGINADOR — {folio}\nMAX le escribió a {asesor or 'el originador'} ({o.get('inmobiliaria', '')}) "
-                         f"por {clave}: disponibilidad, comisión, condiciones y horarios. Te aviso cuando conteste.")
+                         f"por {clave}: disponibilidad, comisión, condiciones y horarios, y le pedí que te responda DIRECTO a ti "
+                         f"({coach.split()[0]}, {_tel_c_fmt}).\nSu WhatsApp: {tel[:2]} {tel[2:6]} {tel[6:]} — si no te escribe pronto, "
+                         f"márcale tú. Si me contesta a mí, te reenvío lo que diga.")
                 if vendedor and _ultimos10(vendedor.get("phone", "")) != _ultimos10(JAVIER_PHONE):
                     wati_send_text(vendedor["phone"], aviso)
                 notificar_interno(JAVIER_PHONE, aviso, resumen_para_plantilla=f"Consulta al originador de {clave} ({folio})")
