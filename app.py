@@ -551,6 +551,22 @@ def crm_crear_registro(phone_cliente, nombre_cliente, propiedades, operacion="",
         if _es_javier and not preferido:
             _etiqueta_v = ("⭐ CLIENTE ALTO VALOR ZMG (venta > $3.5 M o renta > $30 mil): es tuyo, JMS.\n" if _alto_valor_zmg(_ctx_v)
                            else "🔵 PRIORIDAD BAJA: ningún coach lo cubre ahora (horario, zona o montos); queda contigo, JMS.\n")
+        # 30-nov-2026 — reparto «tipo Uber» (cascada_coaches.py): si el cliente no es de alto valor ni pidió
+        # a un coach, en horario hábil se le OFRECE a los coaches uno por uno; fuera de horario queda con
+        # Javier y al cliente se le avisa que un coach lo atiende en horario hábil.
+        _usa_cascada = (_es_javier and not preferido and not _alto_valor_zmg(_ctx_v)
+                        and os.environ.get("CASCADA_COACHES", "1") != "0" and "_cascada" in globals())
+        if _usa_cascada and not _cascada.en_horario():
+            _usa_cascada = False
+            _etiqueta_v = f"🌙 FUERA DE HORARIO ({_cascada.H_INI}-{_cascada.H_FIN}): queda contigo, JMS. Al cliente ya le avisé que lo atiende un coach en horario hábil.\n"
+            try:
+                if not memoria_leer(phone_cliente).get("AVISO_FUERA_HORARIO") == hora_gdl()[:10]:
+                    wati_send_text(phone_cliente, f"Gracias, {(nombre_cliente or '').split()[0] if nombre_cliente else ''} 🙌 Ya quedó registrado. "
+                                   f"Un coach de Acierta Max te contacta en horario hábil (de {_cascada.H_INI} a {_cascada.H_FIN}). "
+                                   "Mientras tanto, aquí sigo para lo que necesites.")
+                    memoria_guardar(phone_cliente, AVISO_FUERA_HORARIO=hora_gdl()[:10])
+            except Exception:
+                pass
         n = len(sh.get_all_values())
         folio_crm = f"CRM-{n:04d}"
         ahora = time.time()
@@ -588,6 +604,30 @@ def crm_crear_registro(phone_cliente, nombre_cliente, propiedades, operacion="",
             "No", "",  # ESCALADO_A_JAVIER, ULTIMA_RESPUESTA_VENDEDOR
         ])
 
+        if _usa_cascada and _cascada.iniciar(folio_crm, phone_cliente, nombre_cliente, propiedades, operacion=operacion,
+                                             carpeta_url=carpeta_url, busca=busca, perfil_web=perfil_web):
+            if propiedades and not perfil_web:
+                threading.Thread(target=_propuesta_automatica, args=(phone_cliente, nombre_cliente, propiedades, vendedor, folio_crm),
+                                 daemon=True).start()
+            return {"creado": True, "folio_crm": folio_crm, "vendedor": "Por asignar (ofreciéndolo a los coaches)",
+                    "vendedor_phone": "", "carpeta_cliente": carpeta_url, "notificacion_enviada": True}
+        return crm_notificar_vendedor(folio_crm, phone_cliente, nombre_cliente, propiedades, vendedor, carpeta_url=carpeta_url,
+                                      busca=busca, perfil_web=perfil_web, etiqueta=_etiqueta_v)
+    except Exception as e:
+        return {"creado": False, "motivo": str(e)[:200]}
+
+
+def crm_notificar_vendedor(folio_crm, phone_cliente, nombre_cliente, propiedades, vendedor, carpeta_url="", busca="",
+                           perfil_web=None, etiqueta=""):
+    """Aviso completo al coach dueño del cliente (datos, originador, fichas) y consulta al originador.
+    Separado de crm_crear_registro para que la cascada de coaches lo use cuando alguien toma al cliente."""
+    _etiqueta_v = etiqueta
+    try:
+        lista_texto = "\n".join(
+            f"• {p.get('titulo','(sin título)')} — {p.get('codigo_eb','')} — {p.get('liga','')}"
+            for p in propiedades
+        )
+        codigos = ", ".join(p.get("codigo_eb", "") for p in propiedades if p.get("codigo_eb"))
         _orig_txt = ""
         try:
             _orig_txt = _texto_originadores([p.get("codigo_eb", "") for p in propiedades], coach=vendedor.get("nombre", ""),
@@ -1988,7 +2028,8 @@ def notificar_interno(phone, texto_completo, resumen_para_plantilla, template_na
 
 
 AVISOS_PERMITIDOS_COACH = ("LEAD INICIAL", "NUEVO CLIENTE ASIGNADO", "PREFERENCIAS DE ATENCIÓN", "TABLERO DIARIO", "Tu acceso como Coach",
-                           "Bienvenido a la red", "Coach Acierta", "AGENDA DE VISITAS", "VISITA AGENDADA", "VISITA CANCELADA")
+                           "Bienvenido a la red", "Coach Acierta", "AGENDA DE VISITAS", "VISITA AGENDADA", "VISITA CANCELADA",
+                           "CLIENTE DISPONIBLE")
 
 
 def _redirigir_aviso_coach(phone, texto):
@@ -6838,6 +6879,9 @@ def webhook():
     if _ultimos10(phone) in _tel_vendedores:
         try:
             _nom_coach = next((v["nombre"] for v in VENDEDORES if _ultimos10(v["phone"]) == _ultimos10(phone)), "")
+            # Reparto tipo Uber: «SÍ» / «NO» a una oferta de cliente abierta (cascada_coaches.py)
+            if text and "_cascada" in globals() and _cascada.respuesta_coach(phone, text):
+                return jsonify(ok=True, ruta="cascada_coach")
             if text:
                 threading.Thread(target=_retro_registrar, args=(phone, text), daemon=True).start()
                 # Si el check-in le llegó en versión corta, al responder recibe las preguntas completas (una vez)
@@ -12161,6 +12205,13 @@ try:
     _agenda_visitas.registrar(globals())
 except Exception as _e_agenda:
     print(f"[MAX-AGENDA] No se pudo cargar el módulo: {_e_agenda}", flush=True)
+
+# REPARTO TIPO UBER entre coaches (Ubaldo → Leticia → Gloria → Paola → Javier, 30 min cada uno) — cascada_coaches.py
+try:
+    import cascada_coaches as _cascada
+    _cascada.registrar(globals())
+except Exception as _e_cascada:
+    print(f"[MAX-CASCADA] No se pudo cargar el módulo: {_e_cascada}", flush=True)
 
 
 if __name__ == "__main__":
