@@ -523,6 +523,7 @@ def crm_crear_registro(phone_cliente, nombre_cliente, propiedades, operacion="",
         # eso por encima de cualquier otra cosa (incluso si ya tenía uno
         # distinto asignado de antes) -- pidió a esa persona, se le da.
         preferido = next((v for v in VENDEDORES if vendedor_preferido and v["nombre"].lower() == vendedor_preferido.strip().lower()), None)
+        _asignacion_nueva = False
         if preferido:
             vendedor = preferido
             memoria_guardar(phone_cliente, VENDEDOR_ASIGNADO=vendedor["nombre"], VENDEDOR_ASIGNADO_PHONE=vendedor["phone"])
@@ -532,6 +533,7 @@ def crm_crear_registro(phone_cliente, nombre_cliente, propiedades, operacion="",
             # No debería pasar (registrar_lead ya asigna a todo contacto),
             # pero si por alguna razón no hay uno guardado, se asigna aquí
             # como respaldo en vez de fallar.
+            _asignacion_nueva = True
             vendedor = (_vendedor_por_preferencias(_contexto_de_propiedades(propiedades))
                         if os.environ.get("REPARTO_PREFERENCIAS", "1") != "0" else _siguiente_vendedor())
             memoria_guardar(phone_cliente, VENDEDOR_ASIGNADO=vendedor["nombre"],
@@ -554,8 +556,14 @@ def crm_crear_registro(phone_cliente, nombre_cliente, propiedades, operacion="",
         # 30-nov-2026 — reparto «tipo Uber» (cascada_coaches.py): si el cliente no es de alto valor ni pidió
         # a un coach, en horario hábil se le OFRECE a los coaches uno por uno; fuera de horario queda con
         # Javier y al cliente se le avisa que un coach lo atiende en horario hábil.
-        _usa_cascada = (_es_javier and not preferido and not _alto_valor_zmg(_ctx_v)
+        # 1-dic-2026: aplica a TODO cliente nuevo (no solo a los que el reparto viejo dejaba con Javier);
+        # el 30-nov el reparto por turnos seguía asignando directo a un coach y la cascada nunca corría.
+        _usa_cascada = ((_es_javier or _asignacion_nueva) and not preferido and not _alto_valor_zmg(_ctx_v)
                         and os.environ.get("CASCADA_COACHES", "1") != "0" and "_cascada" in globals())
+        if _usa_cascada and not _es_javier:
+            vendedor = VENDEDORES[0]
+            _es_javier = True
+            memoria_guardar(phone_cliente, VENDEDOR_ASIGNADO=vendedor["nombre"], VENDEDOR_ASIGNADO_PHONE=vendedor["phone"])
         if _usa_cascada and not _cascada.en_horario():
             _usa_cascada = False
             _etiqueta_v = f"🌙 FUERA DE HORARIO ({_cascada.H_INI}-{_cascada.H_FIN}): queda contigo, JMS. Al cliente ya le avisé que lo atiende un coach en horario hábil.\n"
