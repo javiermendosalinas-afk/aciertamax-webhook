@@ -74,8 +74,22 @@ VENDEDORES = [
     {"nombre": "Leticia Enriquez","phone": os.environ.get("VENDEDOR_LETICIA", "3316183775")},
     {"nombre": "Gloria Navarro",  "phone": os.environ.get("VENDEDOR_GLORIA",  "3331270050")},
     {"nombre": "Paola Valencia",  "phone": os.environ.get("VENDEDOR_PAOLA",   "3338998750")},
+    # dic-2026: coach con TERRITORIO propio. Atiende sola su plaza: no entra al reparto de la ZMG
+    # (ni turnos ni cascada) y todo cliente de su plaza le llega directo, con copia a Javier.
+    {"nombre": "Rocío Ivonne Rivera", "phone": os.environ.get("VENDEDOR_ROCIO", "3112274910"), "territorio": "Tepic"},
 ]
 JAVIER_PHONE = VENDEDORES[0]["phone"]  # siempre recibe copia de todo
+COACHES_TERRITORIO = {v["territorio"]: v for v in VENDEDORES if v.get("territorio")}
+_TEL_TERRITORIALES = {v["phone"][-10:] for v in VENDEDORES if v.get("territorio")}
+_VENDEDORES_ZMG = [v for v in VENDEDORES if not v.get("territorio")]
+
+
+def _territorio_de(*textos):
+    """'Tepic' si algún texto (municipio, zona, búsqueda, título o liga) habla de Tepic; si no, ''."""
+    for t in textos:
+        if t and "tepic" in str(t).lower():
+            return "Tepic" if "Tepic" in COACHES_TERRITORIO else ""
+    return ""
 _TURNO_LOCK = threading.Lock()
 _turno_actual = [0]  # indice en VENDEDORES, compartido entre threads
 
@@ -103,10 +117,10 @@ def _siguiente_vendedor():
         print(f"[MAX-ROTACION] No se pudo leer el último vendedor del Sheet: {e}", flush=True)
 
     if ultimo_nombre:
-        nombres = [v["nombre"] for v in VENDEDORES]
+        nombres = [v["nombre"] for v in _VENDEDORES_ZMG]
         if ultimo_nombre in nombres:
-            siguiente_idx = (nombres.index(ultimo_nombre) + 1) % len(VENDEDORES)
-            return VENDEDORES[siguiente_idx]
+            siguiente_idx = (nombres.index(ultimo_nombre) + 1) % len(_VENDEDORES_ZMG)
+            return _VENDEDORES_ZMG[siguiente_idx]
     # Sin historial legible (arranque en limpio) -- empieza en el primero.
     return VENDEDORES[0]
 
@@ -549,6 +563,21 @@ def crm_crear_registro(phone_cliente, nombre_cliente, propiedades, operacion="",
             vendedor = VENDEDORES[0]
             _es_javier = True
             memoria_guardar(phone_cliente, VENDEDOR_ASIGNADO=vendedor["nombre"], VENDEDOR_ASIGNADO_PHONE=vendedor["phone"])
+        # dic-2026 — TERRITORIOS: un cliente de Tepic, Nayarit va DIRECTO a la coach de Tepic (sin turnos ni
+        # cascada, a cualquier hora); Javier queda informado con copia.
+        _terr_v = ""
+        if not preferido:
+            try:
+                _terr_v = _territorio_de(_ctx_v.get("municipio"), busca, m.get("ZONA"), m.get("INTERES"),
+                                         " ".join(f"{p.get('titulo') or ''} {p.get('liga') or ''} {p.get('municipio') or ''}"
+                                                  for p in (propiedades or [])))
+            except Exception:
+                _terr_v = ""
+        if _terr_v:
+            vendedor = COACHES_TERRITORIO[_terr_v]
+            _es_javier, _asignacion_nueva = False, False
+            memoria_guardar(phone_cliente, VENDEDOR_ASIGNADO=vendedor["nombre"], VENDEDOR_ASIGNADO_PHONE=vendedor["phone"])
+            print(f"[MAX-TERRITORIO] {phone_cliente}: cliente de {_terr_v} → {vendedor['nombre']}", flush=True)
         _etiqueta_v = ""
         if _es_javier and not preferido:
             _etiqueta_v = ("⭐ CLIENTE ALTO VALOR ZMG (venta > $3.5 M o renta > $30 mil): es tuyo, JMS.\n" if _alto_valor_zmg(_ctx_v)
@@ -575,6 +604,8 @@ def crm_crear_registro(phone_cliente, nombre_cliente, propiedades, operacion="",
                     memoria_guardar(phone_cliente, AVISO_FUERA_HORARIO=hora_gdl()[:10])
             except Exception:
                 pass
+        if _terr_v:
+            _etiqueta_v = f"📍 CLIENTE DE {_terr_v.upper()}: es tuyo, {vendedor['nombre'].split()[0]}. Javier recibe copia.\n"
         n = len(sh.get_all_values())
         folio_crm = f"CRM-{n:04d}"
         ahora = time.time()
@@ -619,6 +650,13 @@ def crm_crear_registro(phone_cliente, nombre_cliente, propiedades, operacion="",
                                  daemon=True).start()
             return {"creado": True, "folio_crm": folio_crm, "vendedor": "Por asignar (ofreciéndolo a los coaches)",
                     "vendedor_phone": "", "carpeta_cliente": carpeta_url, "notificacion_enviada": True}
+        if _terr_v:
+            try:
+                notificar_interno(JAVIER_PHONE, f"📍 TEPIC · {nombre_cliente or 'Cliente'} ({folio_crm}) se envió directo a "
+                                  f"{vendedor['nombre']}. Te queda copia de todo lo que MAX le mande.",
+                                  resumen_para_plantilla=f"Tepic: {nombre_cliente or 'Cliente'} ({folio_crm}) enviado a {vendedor['nombre']}")
+            except Exception:
+                pass
         return crm_notificar_vendedor(folio_crm, phone_cliente, nombre_cliente, propiedades, vendedor, carpeta_url=carpeta_url,
                                       busca=busca, perfil_web=perfil_web, etiqueta=_etiqueta_v)
     except Exception as e:
@@ -2808,6 +2846,17 @@ def avisar_humano(phone, resumen, categoria=None):
             HUMAN_HANDOFF,
             f"{encabezado}\nCliente: {phone}\n{resumen[:600]}",
             resumen_para_plantilla=f"{encabezado} | Cliente: {phone} | {resumen[:150]}")
+    # dic-2026: si el caso es de Tepic (captación, visita, oferta), también le llega a la coach de Tepic
+    try:
+        _mh = memoria_leer(phone)
+        _terr = _territorio_de(resumen, _mh.get("ZONA"), _mh.get("INTERES"))
+        if _terr and categoria not in ("COLABORACION-AGENTE", "BOLSA-TRABAJO"):
+            _ct = COACHES_TERRITORIO[_terr]
+            notificar_interno(_ct["phone"], f"NUEVO CLIENTE ASIGNADO · {_terr}\n{encabezado}\nCliente: {phone}\n{resumen[:600]}",
+                              resumen_para_plantilla=f"{encabezado} ({_terr}) | Cliente: {phone} | {resumen[:150]}")
+            memoria_guardar(phone, VENDEDOR_ASIGNADO=_ct["nombre"], VENDEDOR_ASIGNADO_PHONE=_ct["phone"])
+    except Exception as e:
+        print(f"[MAX-TERRITORIO] avisar_humano: {e}", flush=True)
     # Los casos especiales NO son leads buscando propiedad -- que el hilo
     # proactivo nunca les mande "¿quieres ver opciones frescas?" (suena
     # fuera de lugar para un broker de otra inmobiliaria, un reclamo de
@@ -2843,9 +2892,9 @@ TOOLS = [
          "desarrollo": {"type": "string", "enum": ["block", "santa_ana", "bellavittoria", "villa_dhara", "eleve"]}},
       "required": ["desarrollo"]}},
     {"name": "buscar_inventario_zmg",
-     "description": "Busca en la BOLSA COMPLETA de la ZMG: venta y renta de CUALQUIER precio en Guadalajara, Zapopan, Tlaquepaque, Tonalá y Tlajomulco (casas, departamentos, terrenos, locales, oficinas, bodegas y naves; propias y compartidas, el mismo inventario de acierta.pro). Úsala cuando buscar_propiedades no tenga suficientes opciones, o directamente para cualquier búsqueda de compra o renta, sin importar el presupuesto. Usa 'operacion' (VENTA o RENTA) para no mezclar. Si el cliente nombra una COLONIA, fraccionamiento, DESARROLLO/TORRE (ej. 'Madeiras', 'Andares', 'Torre Ágave') o da un CÓDIGO EB (ej. 'EB-VW0579'), usa el parámetro 'texto' con ese nombre o código para filtrar de verdad — el 'texto' busca en título, colonia, código EB y liga. SIEMPRE PUEDES verificar un código EB con esta herramienta: NUNCA le digas al cliente que 'no puedes verificar un código desde aquí' — sí puedes, pon el código EB en 'texto' y busca. NO vuelvas a mostrar la lista genérica del municipio disfrazada de 'colonias vecinas'. Regresa título, precio, recámaras y liga.",
+     "description": "Busca en la BOLSA COMPLETA de la ZMG y de Tepic, Nayarit: venta y renta de CUALQUIER precio en Guadalajara, Zapopan, Tlaquepaque, Tonalá, Tlajomulco y Tepic (casas, departamentos, terrenos, locales, oficinas, bodegas y naves; propias y compartidas, el mismo inventario de acierta.pro). Úsala cuando buscar_propiedades no tenga suficientes opciones, o directamente para cualquier búsqueda de compra o renta, sin importar el presupuesto. Usa 'operacion' (VENTA o RENTA) para no mezclar. Si el cliente nombra una COLONIA, fraccionamiento, DESARROLLO/TORRE (ej. 'Madeiras', 'Andares', 'Torre Ágave') o da un CÓDIGO EB (ej. 'EB-VW0579'), usa el parámetro 'texto' con ese nombre o código para filtrar de verdad — el 'texto' busca en título, colonia, código EB y liga. SIEMPRE PUEDES verificar un código EB con esta herramienta: NUNCA le digas al cliente que 'no puedes verificar un código desde aquí' — sí puedes, pon el código EB en 'texto' y busca. NO vuelvas a mostrar la lista genérica del municipio disfrazada de 'colonias vecinas'. Regresa título, precio, recámaras y liga.",
      "input_schema": {"type": "object", "properties": {
-         "municipio": {"type": "string", "description": "Guadalajara, Zapopan, Tlaquepaque, Tonalá, Tlajomulco o El Salto (El Salto solo para bodegas, naves, terrenos industriales y locales: no hay vivienda ahí)"},
+         "municipio": {"type": "string", "description": "Guadalajara, Zapopan, Tlaquepaque, Tonalá, Tlajomulco, Tepic (Nayarit) o El Salto (El Salto solo para bodegas, naves, terrenos industriales y locales: no hay vivienda ahí)"},
          "operacion": {"type": "string", "enum": ["VENTA", "RENTA"], "description": "VENTA o RENTA — indícalo siempre que sepas cuál busca el cliente"},
          "precio_min": {"type": "number"}, "precio_max": {"type": "number"},
          "recamaras_min": {"type": "number"},
@@ -3108,7 +3157,8 @@ CIERRE HUMANIZADO — solo cuando ACABAS de ejecutar avisar_humano o registrar_l
 10. Registra el lead cuando tengas nombre + operación + interés, y avisar_humano cuando pida visita u oferta.
 
 SI EL CLIENTE QUIERE VENDER O RENTAR SU PROPIEDAD — FLUJO CAPTACIÓN (muy valioso):
-1. Agradece la confianza y aclara con amabilidad: "Trabajamos exclusivamente la Zona Metropolitana de Guadalajara (Guadalajara, Zapopan, Tlaquepaque, Tonalá, Tlajomulco y El Salto)". Si su propiedad está fuera de la ZMG, agradece y ofrece registrar sus datos por si podemos referirlo.
+1. Agradece la confianza y aclara con amabilidad: "Trabajamos la Zona Metropolitana de Guadalajara (Guadalajara, Zapopan, Tlaquepaque, Tonalá, Tlajomulco y El Salto) y Tepic, Nayarit". Si su propiedad está fuera de esas zonas, agradece y ofrece registrar sus datos por si podemos referirlo.
+   TEPIC, NAYARIT: lo atiende Rocío Ivonne Rivera, nuestra Coach Acierta en Tepic. Si la propiedad está en Tepic, en el paso 4 NO digas que llama Javier: di "Te va a contactar Rocío Ivonne Rivera, nuestra coach en Tepic", y pon "Tepic" en zona al registrar el lead.
 2. Si está en la ZMG: comenta los beneficios de Acierta Max — 20+ años de experiencia, agentes certificados y miembros AMPI, miles de operaciones, opinión de valor profesional SIN COSTO, difusión en los principales portales y aciertamax.com, acompañamiento completo y seguro hasta la firma.
 3. Explícale sobre el contrato, con naturalidad (no lo satures de tecnicismos): "Trabajamos con un contrato de intermediación registrado ante PROFECO conforme a la NOM-247-SE-2021 — es la norma que protege al propietario y al comprador en este tipo de operaciones, con condiciones claras desde el inicio." Si pregunta detalles legales específicos del contrato que no sepas, no inventes — dile que el asesor se los explica a detalle.
 4. Avísale explícitamente: "Para conocer tu propiedad y platicarte el proceso completo, te va a llamar directamente Javier Mendoza, nuestro Director General." (Es un compromiso real de Javier, dilo tal cual, no lo generalices a "un asesor" en este caso específico.)
@@ -3123,7 +3173,7 @@ MODELO DE CALIFICACIÓN (obtén esto conversando con naturalidad, NO como interr
 2. PODER: presupuesto aproximado; si compra, ¿contado, crédito bancario o Infonavit?
 3. CÓMO: ¿para vivir, invertir, oficina? Si surge con naturalidad, indaga el motivo de fondo (mudanza de trabajo, creció la familia, separación, inversión para renta/plusvalía) — entender el "por qué" real te ayuda a mostrar las propiedades resaltando lo que a ESE cliente le importa, no una lista genérica de características.
 4. CUÁNDO: no te quedes en "urge o explora" — precisa el plazo real: ¿en cuánto tiempo necesita decidir/mudarse? Esto define qué tan caliente está el lead: menos de 30 días = caliente (prioridad alta, avísale al vendedor que es urgente), 30-90 días = tibio (seguimiento normal), más de 90 días = frío (nútrelo con información, sin presionar por visita inmediata).
-5. DÓNDE: zona de la ZMG (Guadalajara, Zapopan, Tlaquepaque, Tonalá, Tlajomulco).
+5. DÓNDE: zona de la ZMG (Guadalajara, Zapopan, Tlaquepaque, Tonalá, Tlajomulco) o Tepic, Nayarit. Si es TEPIC, busca con municipio="Tepic" y registra el lead con zona "Tepic": a esos clientes los atiende directamente Rocío Ivonne Rivera, nuestra Coach Acierta en Tepic (cuando corresponda, dile al cliente que Rocío lo contacta).
 6. TIPO Y TAMAÑO: ¿casa, departamento o terreno? ¿Cuántas recámaras y cuántos baños necesita? ¿Necesita cajón de estacionamiento, y para cuántos autos? Estas preguntas SÍ hazlas explícitas, no las asumas.
 7. SEGÚN EL TIPO, una pregunta más específica (esto ayuda a la conversación aunque hoy NO podamos verificarlo en el inventario, ver aviso abajo):
    - Si es CASA: "¿te gustaría que esté dentro de un coto o fraccionamiento privado con casa club?"
@@ -6887,6 +6937,8 @@ def webhook():
     if _ultimos10(phone) in _tel_vendedores:
         try:
             _nom_coach = next((v["nombre"] for v in VENDEDORES if _ultimos10(v["phone"]) == _ultimos10(phone)), "")
+            if _ultimos10(phone) in _TEL_TERRITORIALES and _bienvenida_completa(phone):
+                return jsonify(ok=True, ruta="bienvenida_coach")
             # Reparto tipo Uber: «SÍ» / «NO» a una oferta de cliente abierta (cascada_coaches.py)
             if text and "_cascada" in globals() and _cascada.respuesta_coach(phone, text):
                 return jsonify(ok=True, ruta="cascada_coach")
@@ -11512,6 +11564,8 @@ def _coaches_red():
     except Exception:
         pass
     red.pop(_ultimos10(JAVIER_PHONE), None)
+    for t in _TEL_TERRITORIALES:      # las coaches con plaza propia (Tepic) no entran al reparto de la ZMG
+        red.pop(t, None)
     return red
 
 
@@ -12220,6 +12274,72 @@ try:
     _agenda_visitas.registrar(globals())
 except Exception as _e_agenda:
     print(f"[MAX-AGENDA] No se pudo cargar el módulo: {_e_agenda}", flush=True)
+
+# BIENVENIDA a coaches con territorio propio (dic-2026: Rocío Ivonne Rivera, Tepic). Se manda UNA vez:
+# primero la versión corta (plantilla, porque aún no hay conversación abierta) y, cuando responde, la completa.
+MANUAL_COACH_URL = "https://acierta.pro/manual-coach.html"
+ALTA_COACH_URL = "https://acierta.pro/coach-alta.html"
+
+
+def _texto_bienvenida_coach(v):
+    nom = v["nombre"].split()[0]
+    terr = v.get("territorio") or ""
+    return (f"🎉 ¡Bienvenida a la red, {nom}! Soy MAX, el asistente con inteligencia artificial de Acierta Max. "
+            f"Desde hoy eres Coach Acierta en {terr}, Nayarit, y atiendes todo {terr}.\n\n"
+            "Así vamos a trabajar:\n"
+            f"• Todo cliente que busque en {terr} te llega directo a ti, a cualquier hora, con el aviso «NUEVO CLIENTE ASIGNADO»: "
+            "datos del cliente, lo que busca, la conversación y su carpeta. Javier recibe copia para estar informado.\n"
+            "• Yo atiendo primero al cliente, le mando opciones y te lo entrego calificado. Tú lo contactas pronto (en horario hábil, en menos de una hora) "
+            "y lo acompañas a la visita y al cierre.\n"
+            "• Si la propiedad es de otra inmobiliaria, le escribo al originador y le pido que te responda directo a ti.\n"
+            "• Nuestro estándar: promedio mínimo de 4.5 de 5 estrellas en la calificación de tus clientes.\n\n"
+            f"📘 Tu manual de operación: {MANUAL_COACH_URL}\n"
+            f"📝 Tu alta como Coach Acierta (datos, convenio y contraseña, unos 10 minutos): {ALTA_COACH_URL}\n\n"
+            "Cuando quieras, escríbeme «curso» para empezar tu capacitación o pregúntame lo que necesites. ¡Qué gusto tenerte en el equipo! 🙌")
+
+
+def _bienvenida_completa(phone):
+    """True si este mensaje de la coach se respondió con la bienvenida completa (solo la primera vez)."""
+    try:
+        if memoria_leer(phone).get("BIENVENIDA_COMPLETA"):
+            return False
+        v = next((x for x in VENDEDORES if _ultimos10(x["phone"]) == _ultimos10(phone)), None)
+        if not v:
+            return False
+        memoria_guardar(phone, BIENVENIDA_COMPLETA=hora_gdl())
+        wati_send_text(phone, _texto_bienvenida_coach(v))
+        return True
+    except Exception as e:
+        print(f"[MAX-BIENVENIDA] {e}", flush=True)
+        return False
+
+
+def _bienvenida_coaches_territorio():
+    time.sleep(90)
+    for terr, v in COACHES_TERRITORIO.items():
+        tel = "521" + _ultimos10(v["phone"])
+        try:
+            if memoria_leer(tel).get("BIENVENIDA_COACH"):
+                continue
+            nom = v["nombre"].split()[0]
+            ok = notificar_interno(
+                tel, _texto_bienvenida_coach(v),
+                resumen_para_plantilla=(f"{nom}, soy MAX de Acierta Max 👋 ¡Bienvenida a la red como Coach Acierta en {terr}, Nayarit! "
+                                        f"Tu manual de operación: {MANUAL_COACH_URL} · Tu alta: {ALTA_COACH_URL} · "
+                                        "Respóndeme este mensaje y te explico cómo te van a llegar tus clientes."),
+                template_name="seguimiento_lead")
+            if ok:
+                memoria_guardar(tel, BIENVENIDA_COACH=hora_gdl())
+            notificar_interno(JAVIER_PHONE, f"{'✅' if ok else '⚠️'} Bienvenida de MAX a {v['nombre']} (Coach Acierta en {terr}): "
+                              f"{'enviada' if ok else 'NO salió'}. Manual: {MANUAL_COACH_URL}",
+                              resumen_para_plantilla=f"Bienvenida a {v['nombre']} ({terr}): {'enviada' if ok else 'no salió'}")
+            print(f"[MAX-BIENVENIDA] {v['nombre']} ({terr}) enviada={ok}", flush=True)
+        except Exception as e:
+            print(f"[MAX-BIENVENIDA] {v['nombre']}: {e}", flush=True)
+
+
+if os.environ.get("BIENVENIDA_COACHES", "1") != "0":
+    threading.Thread(target=_bienvenida_coaches_territorio, daemon=True).start()
 
 # REPARTO TIPO UBER entre coaches (Ubaldo → Leticia → Gloria → Paola → Javier, 30 min cada uno) — cascada_coaches.py
 try:
